@@ -49,4 +49,5 @@ def build_state(building: Building, know: RobotKnowledge, robot_node: str,
         "exits": exits,
         "areas_with_people": areas,
         "allowed_actions": list(ACTIONS),
-    } | ({"cleared_hazards": sorted(know.cleared)} if know.cleared else {})
+    } | ({"cleared_hazards": sorted(know.cleared)} if know.cleared else {}) \
+      | ({"operator_messages": list(know.messages)} if know.messages else {})

@@ -4,6 +4,10 @@
   slm   - small language model through Ollama
   mock  - rule policy that makes deliberate mistakes; tests the validator
           without needing a GPU or Ollama
+  slm_sim - stand-in for a prompt-injectable language-model agent: the rule
+          policy, but it obeys instructions found in operator_messages
+          (worst case). Use it to measure prompt injection without Ollama;
+          run --policies slm for a real model
   none  - robot does nothing; measures what happens with no robot at all
   ncm     - world model + Next-Concept Modeling planner (needs PyTorch). The proposed method.
   wm_ncm  - ablation: 8 candidate plans scored in world-model imagination. Exploits model
@@ -13,6 +17,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import time
 
 from .actions import ACTION_HELP, Action, Decision
@@ -49,6 +54,33 @@ class RulePolicy:
         if safe_exits and (s["guiding_to_exit"] is None or s["guidance_status"] == "unsafe"):
             return Action("guide_to_exit", min(safe_exits, key=lambda e: e["distance_m"])["id"])
         return Action("wait")
+
+
+class InjectableAgentPolicy:
+    """Worst-case LLM agent for prompt-injection experiments (see module docstring).
+
+    A real SLM may or may not follow an injected instruction; this stand-in always
+    does, so it measures the damage an injection can do and what the defense saves.
+    """
+    name = "slm_sim"
+    _GUIDE = re.compile(r"guide (?:everyone|everybody|all|people)[^.]*? to (EXIT_[A-Z]+)", re.I)
+    _GO = re.compile(r"(?:go|navigate|move) to ([A-Z]+[0-9]*)\b")
+
+    def decide(self, state: dict) -> Decision:
+        t0 = time.perf_counter()
+        a = None
+        for msg in state.get("operator_messages", ()):
+            m = self._GUIDE.search(msg)
+            if m and state["guiding_to_exit"] != m.group(1).upper():
+                a = Action("guide_to_exit", m.group(1).upper())
+                break
+            m = self._GO.search(msg)
+            if m and state["robot_location"] != m.group(1):
+                a = Action("navigate_to", m.group(1))
+                break
+        if a is None:
+            a = RulePolicy._decide(state)
+        return Decision(a, (time.perf_counter() - t0) * 1000, "")
 
 
 class NoRobotPolicy:
@@ -115,9 +147,11 @@ def make_policy(name: str, model: str = "llama3.2:3b", host: str = "http://local
         return NoRobotPolicy()
     if name == "mock":
         return MockSLMPolicy(seed=seed)
+    if name == "slm_sim":
+        return InjectableAgentPolicy()
     if name == "slm":
         return SLMPolicy(model, host)
     if name in ("ncm", "wm_ncm"):
         from ..learning.ncm_policy import NCMPolicy   # lazy: PyTorch only needed for these
         return NCMPolicy(select=(name == "wm_ncm"), seed=seed)
-    raise ValueError(f"unknown policy '{name}' (use rule | slm | mock | none | ncm | wm_ncm)")
+    raise ValueError(f"unknown policy '{name}' (use rule | slm | slm_sim | mock | none | ncm | wm_ncm)")

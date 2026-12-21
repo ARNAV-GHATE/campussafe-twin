@@ -9,6 +9,9 @@ Defense modes (compare them in experiments):
   wm      semantic checks: onboard cross-check + world-model plausibility.
           Catches *validly signed* false data from a compromised sensor.
   full    crypto + wm
+  agentic full, run by the security agent team in agentic/ (adds command
+          screening with world model + NCM, a text firewall, key rotation
+          and false-alarm rollback); SensorGateway itself runs it as "full"
 
 Responses are deliberately conservative (fail-safe):
   * an implausible NEW hazard is quarantined as "unverified": it is still
@@ -28,6 +31,7 @@ from .knowledge import HAZARD_SENSE_RADIUS
 from .security import DEFAULT_KEY, Verifier
 
 DEFENSES = ("none", "crypto", "wm", "full")
+ALL_DEFENSES = DEFENSES + ("agentic",)   # agentic is run by agentic/SecurityCoordinator
 OFFLINE = {"sensors_online": False, "hazards": {}, "area_counts": {}}
 
 

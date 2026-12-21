@@ -8,7 +8,11 @@ announce     -> publishes the spoken message
 Subscribes: /campussafe/safe_action (signed), /campussafe/state, /odom
 Publishes:  /cmd_vel, /campussafe/guidance, /campussafe/announce, /campussafe/security
 Parameters: defense - with crypto | full, commands whose HMAC / sequence / age
-            fail verification are dropped (forged command injection)
+            fail verification are dropped (forged command injection).
+            With agentic, the security agent team also screens authenticated commands
+            (robot-side safety re-check + world-model / NCM intent check), replaces
+            suspicious ones with the robot's own NCM action, and rotates the session
+            key (/campussafe/key_epoch) when it finds a stolen key.
 
 To move to Nav2 later, replace `_drive()` with a NavigateThroughPoses action
 client that sends the same waypoints.
@@ -26,8 +30,8 @@ from std_msgs.msg import String
 from campussafe_twin.core.building import lamar_cs_floor
 from campussafe_twin.core.defense import CommandGuard
 
-from .common import (T_ANNOUNCE, T_GUIDANCE, T_SAFE, T_SECURITY, T_STATE, declare_security, declare_spawn, from_msg,
-                     odom_to_world, to_msg)
+from .common import (T_ANNOUNCE, T_GUIDANCE, T_INCIDENTS, T_KEY_EPOCH, T_SAFE, T_SECURITY, T_STATE, declare_security,
+                     declare_spawn, from_msg, odom_to_world, to_msg)
 
 MAX_LINEAR = 1.0      # m/s
 MAX_ANGULAR = 1.5     # rad/s
@@ -48,6 +52,17 @@ class RobotController(Node):
         _, defense = declare_security(self)
         self.guard = CommandGuard(crypto=defense in ("crypto", "full"))
         self.sim_t = 0.0
+        self.state = None
+        self.team = None
+        self.n_incident_log = 0
+        if defense == "agentic":
+            from campussafe_twin.agentic import SecurityCoordinator, tools_factory
+            from campussafe_twin.learning import monitor_factory
+            self.team = SecurityCoordinator(self.building, monitor_factory()(), tools_factory()())
+            self.key_pub = self.create_publisher(String, T_KEY_EPOCH, 10)
+            self.team.on_rotate = lambda epoch: self.key_pub.publish(String(data=str(epoch)))
+            self.team.on_revert = self._revert
+        self.inc_pub = self.create_publisher(String, T_INCIDENTS, 10)
 
         self.create_subscription(String, T_SAFE, self.on_action, 10)
         self.create_subscription(String, T_STATE, self.on_state, 10)
@@ -65,6 +80,11 @@ class RobotController(Node):
     def on_state(self, msg):
         st = from_msg(msg)
         self.sim_t = st["time_s"]
+        self.state = st
+        if self.team:
+            self.team.on_state({k: v for k, v in st.items() if k != "verify_target"})
+            from .state_builder import publish_agent_log
+            publish_agent_log(self, self.team)
         self.hazards = {h["location"] for h in st["known_hazards"]}
         if self.goal and any(n in self.hazards for n in self.node_path):
             self.get_logger().warn("Route crosses a new hazard, re-planning")
@@ -73,7 +93,20 @@ class RobotController(Node):
     def on_action(self, msg):
         env = from_msg(msg)
         forged = bool(env.get("_forged"))
-        a = self.guard.accept(env, max(self.sim_t, env.get("ts", 0.0)), forged)
+        now = max(self.sim_t, env.get("ts", 0.0))
+        if self.team:
+            if self.state is None:
+                return
+            a = self.team.on_command(env, now, self.state, forged, context={"guidance": self.guidance or None})
+            from .state_builder import publish_agent_log
+            publish_agent_log(self, self.team)
+            if a is None:
+                self.get_logger().warn("BLOCKED command by the security agents (see /campussafe/incidents)")
+                return
+            if a != env.get("payload"):
+                self.get_logger().warn(f"command replaced by the robot's own NCM action {a}")
+        else:
+            a = self.guard.accept(env, now, forged)
         if a is None:
             p = env.get("payload", {})
             self.get_logger().warn(f"BLOCKED command {p.get('action')} {p.get('target')}: failed authentication")
@@ -95,6 +128,17 @@ class RobotController(Node):
             self.get_logger().info(f'ANNOUNCE: "{a.get("message", "")}"')
         elif act == "report_hazard":
             self.get_logger().warn(f"Reported hazard at {target} to campus police / EHS")
+
+    def _revert(self, payload: dict, ctx: dict):
+        """Agentic recovery: undo a command the security agents identified as forged, if still in force."""
+        if payload["action"] == "guide_to_exit" and self.guidance == payload["target"]:
+            prior = ctx.get("guidance")
+            self.guidance = prior if prior and prior not in self.hazards else ""
+            self.guid_pub.publish(String(data=self.guidance))
+            self.get_logger().warn(f"forged guidance to {payload['target']} rolled back -> '{self.guidance}'")
+        elif payload["action"] == "navigate_to" and self.goal == payload["target"]:
+            self.goal, self.waypoints, self.node_path = None, [], []
+            self.get_logger().warn(f"forged navigation to {payload['target']} cancelled")
 
     def _plan(self, target: str):
         if self.pose is None:

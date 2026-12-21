@@ -95,6 +95,10 @@ Detection rate / mean detection delay / R. Attacks start at t = 10 s.
 5. **Hazard suppression is a low-impact, hard-to-detect attack here** (R ≥ 0.97 undefended). It is only caught when the robot happens to see a hidden hazard itself (55 % for rules, 5 % for `ncm`; presumably because the two policies take different routes).
 6. **False alarms.** The world-model monitor raised no false alarms in 3 of 4 scenarios. All of them come from `blocked_exit`, where the scenario script makes smoke appear at C38 with no fire within 30 m, which is physically implausible under the learned spread model. The quarantine was the safe response: the hazard stayed avoided until the robot confirmed it. On 150 randomized attack-free runs, 1.3 % raised a channel alarm and 2.1 % of legitimate new hazards were quarantined.
 
+## Agentic cybersecurity framework (December 2026)
+
+World Model + NCM inside a team of security agents, plus three attacks on the agent itself (stolen key, prompt injection, agent hijack): design and results in [AGENTIC_CYBERSECURITY.md](AGENTIC_CYBERSECURITY.md#7-results), full tables in [results/agentic/report.md](results/agentic/report.md).
+
 ## 4. Threats to validity
 
 - One modelled building, simplified occupant behavior and graph-based smoke spread; the world model learns *this simulator's* physics.

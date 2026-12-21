@@ -16,6 +16,8 @@ T_ANNOUNCE = "/campussafe/announce"      # spoken announcements (robot_controlle
 T_BMS = "/campussafe/bms_feed"           # signed building-sensor feed (scenario_manager)
 T_BMS_RX = "/campussafe/bms_feed_rx"     # the same feed after the (possibly attacked) network
 T_SECURITY = "/campussafe/security"      # security events (state_builder, robot_controller)
+T_INCIDENTS = "/campussafe/incidents"    # agentic framework: incident reports (state_builder, robot_controller)
+T_KEY_EPOCH = "/campussafe/key_epoch"    # agentic framework: command-key rotation epoch (robot_controller)
 
 # Task 2 (hazard-aware navigation under attack); see nodes/nav_*.py
 T_NAV_ODOM = "/campussafe/nav/odom_rx"       # signed pose envelopes as the robot receives them

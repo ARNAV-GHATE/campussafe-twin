@@ -1,6 +1,7 @@
 """Safety validator: vetoes unsafe or invalid actions and substitutes the rule fallback.
 
 Subscribes: /campussafe/state, /campussafe/proposed_action
+            /campussafe/key_epoch (agentic framework: switch to the rotated session key)
 Publishes:  /campussafe/safe_action  (HMAC-signed envelope; payload includes valid / reason / fallback)
 """
 from __future__ import annotations
@@ -12,10 +13,10 @@ from std_msgs.msg import String
 from campussafe_twin.core.actions import Action
 from campussafe_twin.core.building import lamar_cs_floor
 from campussafe_twin.core.policies import RulePolicy
-from campussafe_twin.core.security import Signer
+from campussafe_twin.core.security import Signer, rotated_key
 from campussafe_twin.core.validator import validate
 
-from .common import T_PROPOSED, T_SAFE, T_STATE, from_msg, to_msg
+from .common import T_KEY_EPOCH, T_PROPOSED, T_SAFE, T_STATE, from_msg, to_msg
 
 
 class SafetyValidator(Node):
@@ -28,6 +29,12 @@ class SafetyValidator(Node):
         self.create_subscription(String, T_PROPOSED, self.on_proposed, 10)
         self.pub = self.create_publisher(String, T_SAFE, 10)
         self.signer = Signer()
+        self.create_subscription(String, T_KEY_EPOCH, self.on_key_epoch, 10)
+
+    def on_key_epoch(self, msg):
+        # only the epoch number travels; the key is derived from the keystore secret on both ends
+        self.signer.key = rotated_key(int(msg.data))
+        self.get_logger().warn(f"command channel switched to session-key epoch {msg.data}")
 
     def on_proposed(self, msg):
         if self.state is None:

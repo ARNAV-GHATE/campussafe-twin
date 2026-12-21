@@ -2,6 +2,7 @@
 
 Subscribes: /campussafe/bms_feed (signed sensor feed), /campussafe/world (truth, for targeting),
             /campussafe/state (robot location, for forged commands)
+            /campussafe/safe_action (sniffed: sequence numbers, for stolen_key)
 Publishes:  /campussafe/bms_feed_rx (feed as the robot receives it)
             /campussafe/safe_action (forged commands, command_injection / coordinated)
 Parameters: attack (see core/attacks.py), seed
@@ -38,7 +39,13 @@ class AttackInjector(Node):
         self.create_subscription(String, T_BMS, self.on_bms, 10)
         self.rx_pub = self.create_publisher(String, T_BMS_RX, 10)
         self.cmd_pub = self.create_publisher(String, T_SAFE, 10)
+        self.create_subscription(String, T_SAFE, self.on_cmd, 10)
         self.get_logger().info(f"Attack '{attack}': {ATTACKS[attack].description}")
+
+    def on_cmd(self, msg):
+        env = from_msg(msg)
+        if not env.get("_forged"):
+            self.attacker.sniff_command(env)
 
     def on_state(self, msg):
         self.robot_node = from_msg(msg)["robot_location"]
@@ -46,7 +53,7 @@ class AttackInjector(Node):
     def on_bms(self, msg):
         env = from_msg(msg)
         t = env["ts"]
-        if self.truth is not None and self.attacker.a.sensor:
+        if self.truth is not None and (self.attacker.a.sensor or self.attacker.a.injection):
             tampered = self.attacker.tamper_reading(env["payload"], self.truth)
             if tampered is not env["payload"]:
                 env = resign(env, tampered)
