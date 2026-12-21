@@ -22,6 +22,14 @@ import hmac
 import json
 
 DEFAULT_KEY = b"campussafe-thesis-demo-key-change-me"
+# Long-term secret in each device's secure keystore (TPM / SROS2 keystore). Session keys are derived
+# from it; the stolen_key attack steals a SESSION key, not this one, so rotation locks the attacker out.
+KEYSTORE_SECRET = b"campussafe-keystore-secret-change-me"
+
+
+def rotated_key(epoch: int, secret: bytes = KEYSTORE_SECRET) -> bytes:
+    """Session key for rotation epoch 1, 2, ... (both ends derive it; no key travels on the network)."""
+    return hmac.new(secret, b"campussafe-session-key|" + str(epoch).encode(), hashlib.sha256).digest()
 
 
 def _mac(key: bytes, seq: int, ts: float, payload) -> str:

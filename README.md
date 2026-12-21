@@ -33,6 +33,7 @@ CampusSafe Twin is a research framework for studying **safety-constrained roboti
 - [Full simulation: ROS 2 + Gazebo](#2-full-simulation-ros-2--gazebo-ubuntu-2404)
 - [Task 1: world models + NCM under cyberattack (evacuation guidance)](#3-task-1-world-models--ncm-under-cyberattack-evacuation-guidance)
 - [Task 2: hazard-aware navigation under cyberattack](#4-task-2-hazard-aware-navigation-under-cyberattack)
+- [Agentic cybersecurity framework (World Model + NCM)](#5-agentic-cybersecurity-framework-world-model--ncm)
 - [Emergency scenarios](#emergency-scenarios)
 - [Metrics](#metrics)
 - [Sample results](#sample-results)
@@ -53,6 +54,7 @@ CampusSafe Twin is a research framework for studying **safety-constrained roboti
 - ⚖️ **Six interchangeable policies** — `slm`, `rule` (baseline), `mock` (deliberately faulty, to test the validator), `none` (no robot), the learned `ncm` (world model + Next-Concept Modeling planner), and the `wm_ncm` ablation.
 - 🌍 **World model** — learned RSSM belief, 30-s hazard forecast, imagination-based plan scoring and attack detection.
 - 🔐 **Cyber-resilience testbed** — 7 attacks on sensor, network and command channels; `crypto`, `wm` and `full` defenses; detection and resilience metrics.
+- 🤖 **Agentic cybersecurity framework** — a team of security agents (Sentinel, Analyst, Responder, Recovery) uses the World Model and NCM to screen commands, firewall prompt injection, rotate stolen keys, roll back forged commands and false alarms, and escalate incidents; tested on 3 new attacks on the agent itself (`stolen_key`, `prompt_injection`, `agent_hijack`).
 - 🦾 **Task 2: navigation** — LiDAR robot, NavRSSM world model + NCM motion planner (`ncm_wm`), 6 attacks on `/odom`, `/scan`, `/cmd_vel`, dead-reckoning rollback and digital-twin LiDAR recovery, motor interlock; offline grid and Gazebo launch.
 - 📊 **Automatic metrics** — evacuation rate and time, hazard exposure, invalid-action rate, decision latency and replanning time, written to CSV.
 - 💻 **Two run modes** — a pure-Python offline runner for fast batch experiments on any OS, and a full ROS 2 + Gazebo simulation.
@@ -72,6 +74,7 @@ CampusSafe Twin is a research framework for studying **safety-constrained roboti
 | Next-Concept Modeling planner (`ncm`; `wm_ncm` ablation) | ✅ Implemented (pre-trained weights included) |
 | Cyberattacks + HMAC / world-model defenses, offline and in ROS 2 | ✅ Implemented |
 | Task 2: LiDAR robot, navigation world model + NCM motion planner, robot-channel attacks and defenses | ✅ Implemented (pre-trained weights included) |
+| Agentic cybersecurity framework (`agentic/`, `defense=agentic`), offline and in ROS 2 | ✅ Implemented for Task 1; ROS wiring verified on a ROS stub (`test/test_agentic.py`) |
 | Task 2 in Gazebo (`nav_task.launch.py`, 4 nodes) | ✅ Implemented; nodes verified closed-loop on a ROS stub (`test/test_nav.py`) |
 | Docker image (ROS 2 Jazzy + Gazebo Harmonic + PyTorch CPU) | ✅ Provided |
 | Physical humanoid robot | 🔜 Future work |
@@ -119,6 +122,8 @@ campussafe-twin/
 ├── docs/NCM_WORLD_MODEL.md         # world model + NCM + cyberattack design
 ├── docs/TASK2_NAVIGATION.md        # Task 2 design: navigation world model + NCM motion planner
 ├── docs/RESULTS.md                 # measured results, Task 1 and Task 2
+├── docs/AGENTIC_CYBERSECURITY.md   # agentic security framework: design, attacks on the agent, results
+├── docs/results/agentic/           # agentic grid: report.md, summary.csv, raw.csv, figures
 ├── docs/PROGRESS_UPDATE_2026-11-18.md  # what changed in response to the Nov 11 advising email
 ├── results/gazebo/                 # saved per-run decision and summary CSVs
 └── ros2_ws/src/campussafe_twin/    # ROS 2 (ament_python) package
@@ -134,7 +139,7 @@ campussafe-twin/
     │   ├── actions.py              # the fixed action set
     │   ├── episode.py              # offline decision loop (with attacks and defenses)
     │   ├── metrics.py
-    │   ├── attacks.py              # 7 cyberattack models
+    │   ├── attacks.py              # 10 cyberattack models (3 target the agent itself)
     │   ├── security.py             # HMAC + sequence + freshness message authentication
     │   └── defense.py              # sensor gateway, command guard, quarantine-and-verify
     ├── campussafe_twin/learning/   # needs PyTorch
@@ -144,6 +149,11 @@ campussafe-twin/
     │   ├── ncm_policy.py           # ncm / wm_ncm policies
     │   ├── data.py, features.py, train.py
     │   └── models/                 # pre-trained weights + monitor calibration
+    ├── campussafe_twin/agentic/    # agentic cybersecurity framework (Task 1)
+    │   ├── blackboard.py           # alerts, incidents (ATT&CK-ICS / OWASP ids), audit log
+    │   ├── sentinel.py             # command sentinel (WM + NCM intent check), text firewall
+    │   ├── agents.py               # analyst, responder, recovery, security coordinator
+    │   └── tools.py                # world model + NCM as agent tools
     ├── campussafe_twin/nav/        # Task 2 (numpy; learned.py/train.py need PyTorch)
     │   ├── sim.py                  # offline twin of the Gazebo robot: LiDAR, diff drive, hazards
     │   ├── routes.py               # 8 held-out test routes + random training routes
@@ -159,7 +169,7 @@ campussafe-twin/
     ├── launch/nav_task.launch.py   # Task 2
     ├── config/params.yaml
     ├── tools/generate_world.py
-    └── test/                       # test_core.py, test_security.py, test_nav.py, ros_stub.py
+    └── test/                       # test_core.py, test_security.py, test_nav.py, test_agentic.py, ros_stub.py
 ```
 
 ## 1. Quick start: offline mode (any OS, Python 3.10+)
@@ -347,6 +357,37 @@ ros2 launch campussafe_twin nav_task.launch.py route:=smoke_reroute nav_policy:=
 - With the classical controller, the defenses are complementary. Crypto fixes `cmd_injection` (0 → 100 %); the world-model monitor detects every signed sensor lie with 0 false alarms and recovers phantom obstacles (25 → 96 %). Only `full` gets anything through the coordinated attack (25 %).
 - **Open problem:** with the learned controllers, the monitor false-alarms in 75–88 % of clean runs, because their abrupt commands are out of distribution for the world model. The next step is to retrain it on the students' own rollouts.
 
+## 5. Agentic cybersecurity framework (World Model + NCM)
+
+The `full` defense filters messages; the agentic framework adds a **team of security agents** that reason
+across alerts, act and recover on their own, with the World Model and NCM as their tools. It also defends
+the robot's decision maker as an AI **agent**: against stolen credentials and prompt injection.
+
+| Agent | Role | World Model / NCM use |
+|---|---|---|
+| Sentinel | detect: sensor gateway, command sentinel, text firewall | WM plausibility monitor; WM consequence check + NCM intent support for every command |
+| Analyst | diagnose: alerts → incidents (ATT&CK for ICS / OWASP LLM ids), evidence, confidence | – |
+| Responder | contain: playbooks, NCM safe mode, channel quarantine, escalation to humans | NCM plan replaces suspicious commands |
+| Recovery | recover: key rotation, rollback of forged commands and false alarms, trust re-admission | corrects the WM monitor |
+
+```bash
+python run_offline.py --policy ncm --scenario fire_north --attack stolen_key --defense agentic -v
+python run_experiments.py --policies rule ncm slm_sim --out docs/results/agentic
+ros2 launch campussafe_twin campussafe.launch.py policy:=ncm attack:=stolen_key defense:=agentic
+```
+
+**Results** (3,320 offline episodes, [docs/results/agentic/report.md](docs/results/agentic/report.md)):
+
+| | `full` (crypto + world model) | `agentic` |
+|---|---|---|
+| Stolen key, `ncm`: resilience R / forged commands executed per run | 0.76 / 18.7 | **0.89 / 1.2** |
+| Prompt injection, injectable agent (`slm_sim`): R / injected actions taken | 0.89 / 2.4 | **0.97 / 0** |
+| Agent hijack (stolen key + injection + fake fire), `ncm`: R | 0.76 | **0.81** |
+| Attack-free runs with a false alarm still standing at the end (`ncm`) | 25 % | **0 %** |
+| Seven existing Task 1 attacks | – | same as `full` (±0.01 R, one R time-factor artifact explained in the doc) |
+
+Design, threat model and limitations: [docs/AGENTIC_CYBERSECURITY.md](docs/AGENTIC_CYBERSECURITY.md).
+
 ## Emergency scenarios
 
 | Scenario | Events |
@@ -430,9 +471,10 @@ Recommended research next steps: paired policy benchmarks with the same scenario
 
 ```bash
 pip install -r requirements.txt
-python3 -m pytest ros2_ws/src/campussafe_twin/test     # 24 tests; learned-model tests are skipped without PyTorch
+python3 -m pytest ros2_ws/src/campussafe_twin/test     # 32 tests; learned-model tests are skipped without PyTorch
 ```
 
+`test/test_agentic.py` runs the attack injector, safety validator and robot controller with `defense:=agentic` on the stub and checks that a key rotation reaches the validator.
 `test/test_nav.py` also runs the four Task 2 ROS 2 nodes closed-loop on an in-process ROS stub
 (`test/ros_stub.py`, with the offline simulator standing in for Gazebo), so the node wiring is tested without a ROS install.
 

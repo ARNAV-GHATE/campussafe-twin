@@ -7,6 +7,10 @@
 World model + Next-Concept Modeling planner, under cyberattack, with defenses:
     ros2 launch campussafe_twin campussafe.launch.py policy:=ncm attack:=false_hazard defense:=full
     ros2 launch campussafe_twin campussafe.launch.py policy:=rule attack:=command_injection defense:=none
+
+Agentic cybersecurity framework (security agent team, attacks on the agent itself):
+    ros2 launch campussafe_twin campussafe.launch.py policy:=ncm attack:=stolen_key defense:=agentic
+    ros2 launch campussafe_twin campussafe.launch.py policy:=slm attack:=prompt_injection defense:=agentic
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
@@ -27,11 +31,12 @@ def generate_launch_description():
     args = [
         DeclareLaunchArgument("scenario", default_value="fire_north",
                               description="fire_north | blocked_exit | sensor_loss | multi_hazard"),
-        DeclareLaunchArgument("policy", default_value="slm", description="slm | rule | mock | none | ncm | wm_ncm"),
+        DeclareLaunchArgument("policy", default_value="slm", description="slm | rule | mock | slm_sim | none | ncm | wm_ncm"),
         DeclareLaunchArgument("attack", default_value="none",
                               description="none | false_hazard | hazard_suppression | occupancy_spoof | replay | "
-                                          "command_injection | dos | coordinated"),
-        DeclareLaunchArgument("defense", default_value="none", description="none | crypto | wm | full"),
+                                          "command_injection | dos | coordinated | stolen_key | prompt_injection | "
+                                          "agent_hijack"),
+        DeclareLaunchArgument("defense", default_value="none", description="none | crypto | wm | full | agentic"),
         DeclareLaunchArgument("model", default_value="llama3.2:3b", description="Ollama model tag"),
         DeclareLaunchArgument("seed", default_value="0"),
     ]

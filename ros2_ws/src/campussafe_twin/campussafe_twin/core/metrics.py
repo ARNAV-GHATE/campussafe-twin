@@ -51,3 +51,13 @@ def security_metrics(attack, defense: str, gateway, guard, attacker, know, n_ver
         "fake_hazards_cleared": len(know.cleared),
         "verify_actions": n_verify,
     }
+
+
+AGENTIC_KEYS = ("incidents", "incidents_false_positive", "first_escalation_s", "cmds_blocked_sentinel",
+                "cmds_substituted", "legit_cmds_flagged", "cmd_watch_notes", "forged_cmds_reverted", "key_rotations", "injections_blocked",
+                "false_alarms_rolled_back", "trust_restored")
+
+
+def agentic_metrics_empty() -> dict:
+    """Same columns for every defense, so all runs fit one CSV (filled by agentic/ when defense=agentic)."""
+    return {k: None for k in AGENTIC_KEYS}

@@ -10,6 +10,7 @@ Examples
 World model + Next-Concept Modeling, and cyberattacks (need PyTorch, see README):
     python run_offline.py --policy rule ncm --attack none false_hazard --defense none full
     python run_offline.py --policy ncm --scenario blocked_exit --attack coordinated --defense full -v
+    python run_offline.py --policy ncm --scenario fire_north --attack stolen_key --defense agentic -v
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from campussafe_twin.core.policies import make_policy  # noqa: E402
 from campussafe_twin.core.scenarios import SCENARIOS  # noqa: E402
 from campussafe_twin.core.slm_client import OllamaClient  # noqa: E402
 from campussafe_twin.core.attacks import ATTACKS  # noqa: E402
-from campussafe_twin.core.defense import DEFENSES  # noqa: E402
+from campussafe_twin.core.defense import ALL_DEFENSES as DEFENSES  # noqa: E402
 
 SUMMARY_COLS = ["pct_evacuated", "total_evacuation_time_s", "mean_evacuation_time_s", "people_exposed",
                 "invalid_rate_pct", "mean_latency_ms", "guidance_replan_time_s", "detected",
@@ -45,7 +46,7 @@ def need_torch(what: str) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--scenario", nargs="+", default=["all"], help=f"all | {' | '.join(SCENARIOS)}")
-    p.add_argument("--policy", nargs="+", default=["rule"], help="rule | slm | mock | none | ncm | wm_ncm")
+    p.add_argument("--policy", nargs="+", default=["rule"], help="rule | slm | slm_sim | mock | none | ncm | wm_ncm")
     p.add_argument("--attack", nargs="+", default=["none"], help=f"{' | '.join(ATTACKS)} | all")
     p.add_argument("--defense", nargs="+", default=["none"], help=f"{' | '.join(DEFENSES)}")
     p.add_argument("--model", default="llama3.2:3b", help="Ollama model tag for --policy slm")
@@ -64,10 +65,14 @@ def main() -> None:
     if any(p_ in LEARNED for p_ in args.policy):
         need_torch("--policy ncm / wm_ncm")
     factory = None
-    if any(d in ("wm", "full") for d in args.defense):
-        need_torch("--defense wm / full")
+    tools = None
+    if any(d in ("wm", "full", "agentic") for d in args.defense):
+        need_torch("--defense wm / full / agentic")
         from campussafe_twin.learning import monitor_factory
         factory = monitor_factory()
+    if "agentic" in args.defense:
+        from campussafe_twin.agentic import tools_factory
+        tools = tools_factory()
 
     building = lamar_cs_floor()
     rows = []
@@ -85,7 +90,7 @@ def main() -> None:
                         tag = f"{sc} | {policy.name} | attack {atk} | defense {dfn} | seed {seed}"
                         print(f"\n=== {tag} ===" if args.verbose else f"running {tag}", flush=True)
                         r = run_episode(building, SCENARIOS[sc], policy, seed, log=print if args.verbose else None,
-                                        attack=atk, defense=dfn, monitor_factory=factory)
+                                        attack=atk, defense=dfn, monitor_factory=factory, tools_factory=tools)
                         rows.append(r)
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)

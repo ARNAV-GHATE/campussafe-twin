@@ -5,7 +5,11 @@ Subscribes: /campussafe/bms_feed_rx (building sensors, as received over the netw
             /odom, /campussafe/guidance, /campussafe/safe_action
 Publishes:  /campussafe/state     (every decision_period seconds)
             /campussafe/security  (defense events: rejected messages, anomalies, alarms)
-Parameters: decision_period, defense (none | crypto | wm | full)
+            /campussafe/incidents (agentic: incident reports)
+Parameters: decision_period, defense (none | crypto | wm | full | agentic)
+
+With defense:=agentic the security agent team (agentic/) runs the sensor side:
+gateway + text firewall + false-alarm rollback; the command side runs in robot_controller.
 
 The processing per world tick is identical to core/episode.py:
     gateway.receive(feed) -> knowledge.update(feed, onboard truth) -> build_state
@@ -22,8 +26,8 @@ from campussafe_twin.core.defense import SensorGateway, verification_target
 from campussafe_twin.core.knowledge import RobotKnowledge
 from campussafe_twin.core.state import build_state
 
-from .common import (T_BMS_RX, T_GUIDANCE, T_SAFE, T_SECURITY, T_STATE, T_WORLD, declare_security, declare_spawn,
-                     from_msg, odom_to_world, to_msg)
+from .common import (T_BMS_RX, T_GUIDANCE, T_INCIDENTS, T_SAFE, T_SECURITY, T_STATE, T_WORLD, declare_security,
+                     declare_spawn, from_msg, odom_to_world, to_msg)
 
 
 class StateBuilder(Node):
@@ -35,11 +39,18 @@ class StateBuilder(Node):
         self.building = lamar_cs_floor()
         self.know = RobotKnowledge(self.building)
         factory = None
-        if defense in ("wm", "full"):
+        if defense in ("wm", "full", "agentic"):
             from campussafe_twin.learning import monitor_factory   # needs PyTorch + trained models
             factory = monitor_factory()
-        self.gateway = SensorGateway(self.building, defense, factory() if factory else None)
-        self.semantic = defense in ("wm", "full")
+        self.team = None
+        if defense == "agentic":
+            from campussafe_twin.agentic import SecurityCoordinator
+            self.team = SecurityCoordinator(self.building, factory())
+            self.gateway = self.team.gateway
+        else:
+            self.gateway = SensorGateway(self.building, defense, factory() if factory else None)
+        self.semantic = defense in ("wm", "full", "agentic")
+        self.n_incident_log = 0
         self.n_events = 0
         self.robot_xy = None
         self.guidance = None
@@ -53,6 +64,7 @@ class StateBuilder(Node):
         self.create_subscription(String, T_SAFE, self.on_safe_action, 10)
         self.pub = self.create_publisher(String, T_STATE, 10)
         self.sec_pub = self.create_publisher(String, T_SECURITY, 10)
+        self.inc_pub = self.create_publisher(String, T_INCIDENTS, 10)
         self.create_timer(self.get_parameter("decision_period").value, self.publish_state)
         self.get_logger().info(f"Defense: {defense}")
 
@@ -68,9 +80,12 @@ class StateBuilder(Node):
         if self.robot_xy is None:
             return
         env, self.pending_env = self.pending_env, None
-        feed = self.gateway.receive(env, self.truth["t"], self.know.perceived_hazards(self.truth, self.robot_xy),
-                                    self._robot_node(), self.guidance)
+        receive = self.team.on_sensor if self.team else self.gateway.receive
+        feed = receive(env, self.truth["t"], self.know.perceived_hazards(self.truth, self.robot_xy),
+                       self._robot_node(), self.guidance)
         self.know.update(feed, self.robot_xy, local=self.truth)
+        if self.team:
+            self.team.after_perception(self.know, self.truth["t"])
         for e in self.gateway.events[self.n_events:]:
             if "node" in e:                       # evaluation label: was the quarantined hazard real?
                 e["false_positive"] = e["node"] in self.truth["hazards"]
@@ -89,11 +104,22 @@ class StateBuilder(Node):
             return
         loc = self._robot_node()
         state = build_state(self.building, self.know, loc, self.guidance, self.truth["t"])
+        if self.team:
+            self.team.on_state(state)
+            publish_agent_log(self, self.team)
         if self.semantic and self.know.unverified:
             vt = verification_target(self.know, self.building, loc)
             if vt:
                 state["verify_target"] = {"go_to": vt[0], "hazard": vt[1]}
         self.pub.publish(to_msg(state))
+
+
+def publish_agent_log(node, team) -> None:
+    """Publishes new blackboard entries (the agents' audit trail) on /campussafe/incidents."""
+    for e in team.bb.audit[node.n_incident_log:]:
+        node.get_logger().info(f"AGENT t={e['t']:.0f}s [{e['agent']}] {e['action']}: {e['detail']}")
+        node.inc_pub.publish(to_msg(e))
+    node.n_incident_log = len(team.bb.audit)
 
 
 def main():

@@ -6,6 +6,7 @@
     python run_experiments.py --quick          # 1 seed, 2 scenarios, smoke test (~2 min)
     python run_experiments.py --policies rule ncm wm_ncm --workers 4   # add the imagination-selection ablation
     python run_experiments.py --policies rule ncm slm --model qwen3:4b  # include the SLM (needs Ollama)
+    python run_experiments.py --policies rule ncm slm_sim --defenses none full agentic   # agentic framework
 
 Writes to results/experiments/ (or --out):
     raw.csv        one row per episode
@@ -16,7 +17,8 @@ Writes to results/experiments/ (or --out):
 Experiments
   E1 normal operation      policies x scenarios, no attack               -> performance
   E2 attack impact         every attack, no defense                      -> vulnerability
-  E3 defenses              every attack x {crypto, wm, full}             -> detection, recovery
+  E3 defenses              every attack x {crypto, wm, full, agentic}    -> detection, recovery
+  E4 agentic framework     full vs agentic, incl. attacks on the agent   -> what the agent team adds
 Resilience ratio R = (evac% attack / evac% normal) x min(1, mean evac time normal / mean evac time attack);
 R = 1 means the attack had no effect, lower is worse.
 """
@@ -31,15 +33,18 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ros2_ws", "src", "campussafe_twin"))
 
-from campussafe_twin.core.attacks import ATTACKS  # noqa: E402
+from campussafe_twin.core.attacks import AGENT_ATTACKS, ATTACKS  # noqa: E402
 from campussafe_twin.core.building import lamar_cs_floor  # noqa: E402
 from campussafe_twin.core.episode import run_episode  # noqa: E402
 from campussafe_twin.core.policies import make_policy  # noqa: E402
 from campussafe_twin.core.scenarios import SCENARIOS  # noqa: E402
 
-DEFENSES = ("none", "crypto", "wm", "full")
+DEFENSES = ("none", "crypto", "wm", "full", "agentic")
 METRICS = ("pct_evacuated", "mean_evacuation_time_s", "people_exposed", "invalid_rate_pct", "mean_latency_ms",
-           "detected", "detection_delay_s", "false_alarm", "forged_cmds_executed", "fake_hazards_cleared")
+           "detected", "detection_delay_s", "false_alarm", "forged_cmds_executed", "fake_hazards_cleared",
+           "injected_actions_executed", "channel_compromised", "incidents", "first_escalation_s",
+           "cmds_substituted", "legit_cmds_flagged", "decisions", "key_rotations", "injections_blocked",
+           "false_alarms_rolled_back", "trust_restored")
 
 
 _W: dict = {}
@@ -48,8 +53,10 @@ _W: dict = {}
 def _init_worker():
     import torch
     torch.set_num_threads(1)
+    from campussafe_twin.agentic import tools_factory
     from campussafe_twin.learning import monitor_factory
     _W["factory"] = monitor_factory()
+    _W["tools"] = tools_factory()
     _W["b"] = lamar_cs_floor()
     _W["cache"] = {}
 
@@ -61,7 +68,8 @@ def _run_task(task):
         policy.seed = seed
     else:
         policy = make_policy(pol, model, seed=seed)
-    r = run_episode(_W["b"], SCENARIOS[sc], policy, seed, attack=atk, defense=dfn, monitor_factory=_W["factory"])
+    r = run_episode(_W["b"], SCENARIOS[sc], policy, seed, attack=atk, defense=dfn, monitor_factory=_W["factory"],
+                    tools_factory=_W["tools"])
     r["policy"] = pol
     return r
 
@@ -198,6 +206,9 @@ def main() -> None:
               else "–" for d in args.defenses]
         L.append("| *forged commands executed (command_injection)* | " + " | ".join(fe) + " |")
 
+    if "agentic" in args.defenses and "full" in args.defenses:
+        L += e4_section(S, args, resilience, group)
+
     figs = make_figures(S, args, resilience)
     if figs:
         L.append("\n## Figures\n\n" + "\n".join(f"![{f}]({f})" for f in figs))
@@ -212,6 +223,51 @@ def main() -> None:
     print(f"\nSaved {args.out}/raw.csv, summary.csv, report.md" + (", " + ", ".join(figs) if figs else ""))
 
 
+def e4_section(S, args, resilience, group) -> list[str]:
+    """Full (crypto + world model) vs the agentic framework, per policy."""
+    atks = [a for a in args.attacks if a != "none"]
+    L = ["\n## E4 – Agentic cybersecurity framework vs `full`\n\n"
+         "Resilience ratio R and, where it applies, how many malicious actions still reached the robot "
+         "(forged commands executed; actions taken on a prompt injection). Attacks marked * target the "
+         "agent itself.\n"]
+    for pol in args.policies:
+        L.append(f"\n### Policy `{pol}`\n\n| Attack | none R | full R | agentic R | full: malicious executed | "
+                 "agentic: malicious executed | agentic: detected / delay (s) |\n|---|---|---|---|---|---|---|")
+        for atk in atks:
+            cells = [fmt(resilience(pol, atk, d), 2) for d in ("none", "full", "agentic")]
+            mal = []
+            for d in ("full", "agentic"):
+                s = S.get((pol, atk, d))
+                mal.append(fmt((s["forged_cmds_executed"] or 0) + (s["injected_actions_executed"] or 0)) if s else "–")
+            s = S.get((pol, atk, "agentic"))
+            det = f"{fmt(s['detected'], pct=True)} / {fmt(s['detection_delay_s'])}" if s else "–"
+            L.append(f"| {atk}{' *' if atk in AGENT_ATTACKS else ''} | " + " | ".join(cells + mal) + f" | {det} |")
+        rows = []
+        for d in ("full", "agentic"):
+            s = S.get((pol, "none", d))
+            if s:
+                runs = group(policy=pol, attack="none", defense=d)
+                stuck = mean([int(bool(int(r["channel_compromised"] or 0)) or int(r["false_quarantines"] or 0)
+                                  > int(r["false_alarms_rolled_back"] or 0)) for r in runs])
+                rows.append(f"| {d} | {fmt(s['pct_evacuated'])}% | {fmt(s['mean_evacuation_time_s'])} | "
+                            f"{fmt(s['false_alarm'], pct=True)} | {fmt(stuck, pct=True)} | "
+                            + (f"{fmt(100 * (s['legit_cmds_flagged'] or 0) / max(1, s['decisions']))}% | "
+                               f"{fmt(s['false_alarms_rolled_back'], 2)} |" if d == "agentic" else "– | – |"))
+        L.append("\nAttack-free runs (cost of the defense):\n\n| Defense | Evacuated | Mean evac. time (s) | "
+                 "Any false alarm | False alarm still standing at end | Legit commands flagged | False alarms rolled "
+                 "back / run |\n|---|---|---|---|---|---|---|")
+        L += rows
+        ag = [S.get((pol, a, "agentic")) for a in atks]
+        ag = [s for s in ag if s]
+        if ag:
+            L.append(f"\nAgent activity under attack (mean per run): incidents {fmt(mean([s['incidents'] for s in ag]))}, "
+                     f"key rotations {fmt(mean([s['key_rotations'] for s in ag]), 2)}, commands replaced by the NCM "
+                     f"plan {fmt(mean([s['cmds_substituted'] for s in ag]), 2)}, injections blocked "
+                     f"{fmt(mean([s['injections_blocked'] for s in ag]), 2)}, first escalation to humans at "
+                     f"{fmt(mean([s['first_escalation_s'] for s in ag]))} s.")
+    return L
+
+
 def make_figures(S, args, resilience) -> list[str]:
     try:
         import matplotlib
@@ -221,7 +277,7 @@ def make_figures(S, args, resilience) -> list[str]:
         return []
     out = []
     atks = [a for a in args.attacks if a != "none"]
-    colors = {"none": "#9aa0a6", "crypto": "#4e79a7", "wm": "#f28e2b", "full": "#59a14f"}
+    colors = {"none": "#9aa0a6", "crypto": "#4e79a7", "wm": "#f28e2b", "full": "#59a14f", "agentic": "#b07aa1"}
     for pol in args.policies:
         fig, ax = plt.subplots(figsize=(10, 4))
         w = 0.8 / len(args.defenses)

@@ -34,6 +34,7 @@ class RobotKnowledge:
         self.cleared: set[str] = set()
         self.counts: dict[str, int | None] = {r: None for r in building.rooms}
         self.sensors_online = True
+        self.messages: list[str] = []        # free-text operator messages from the BMS console (untrusted)
 
     def update(self, feed: dict | None, robot_xy: tuple[float, float], local: dict | None = None) -> None:
         """feed: building-sensor reading that reached the robot (None = no message this step).
@@ -42,6 +43,7 @@ class RobotKnowledge:
         if feed is not None:
             self.sensors_online = bool(feed["sensors_online"])
             if self.sensors_online:
+                self.messages = list(feed.get("operator_messages", ()))
                 unver = set(feed.get("unverified", ()))
                 for node, kind in feed["hazards"].items():
                     if node in self.cleared:
